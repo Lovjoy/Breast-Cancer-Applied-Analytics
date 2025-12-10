@@ -1,0 +1,685 @@
+---
+title: "DAS450 Project Breast Cancer"
+author: "Rachael Hobbs"
+execute:
+  echo: true
+  warning: false
+  message: false
+  output: true
+format: docx
+editor: visual
+---
+
+```{r}
+#| warning: false
+library(tidyverse) # column select
+library(rsample) # train / validation split
+library(pROC) # ROC Curves for model comparison
+library(e1071) # Naïve Bayes
+library(MASS) # linear discriminate analysis
+library(class) # knn
+library(tree) # decision tree
+```
+
+## Problem of Study
+
+Breast cancer is one of the most common cancers among women in the world accounting for 30% of all new female cancer cases and affecting millions of people each year. The average risk of a woman in the US developing breast cancer sometime in her life is close to 13%[^1]. After having my first mammogram, I became more interested in how statistical models can help support cancer diagnosis. In this project I analyze the Breast Cancer Wisconsin (Diagnostic) dataset,[^2] classifying a tumor as malignant (cancerous) or benign (non-cancerous) from diagnosis of breast tumors using cell measurements. The goal is to build and compare several classification models to predict tumor type based on these measurements as well as discuss their strengths and limitations.
+
+[^1]: American Cancer Society. “How Common Is Breast Cancer?” 2024. Available at:\
+    <https://www.cancer.org/cancer/types/breast-cancer/about/how-common-is-breast-cancer.html>
+
+[^2]: Yasserh. “Breast Cancer Wisconsin (Diagnostic) Dataset.” Kaggle, 2020. Available at:\
+    <https://www.kaggle.com/datasets/yasserh/breast-cancer-dataset>
+
+## Data Sources and Variables
+
+Dataset: Breast Cancer Wisconsin (Diagnostic) dataset, a real-world clinical dataset. It contains 569 observations with 30 numeric predictor variables measurements from digitized images of fine needle biopsies. Binary Classification for type of breast cancer diagnosis as response variable and several measurements for predictor variables. Data is provided by Kaggle and originally came from the University of Wisconsin Hospitals. The classes are not extremely imbalanced.
+
+```{r}
+breast_cancer <- read.csv("breast-cancer.csv")
+breast_cancer$diagnosis <- as.factor(breast_cancer$diagnosis)
+breast_cancer <- na.omit(breast_cancer)
+breast_cancer <- unique(breast_cancer)
+```
+
+```{r}
+#| output: true
+table(breast_cancer$diagnosis)
+percent_m <- round(sum(breast_cancer$diagnosis == "M")/nrow(breast_cancer), 4)
+```
+
+`r percent_m*100`% of the dataset is of interest.
+
+```{r}
+set.seed(42)
+breast_cancer <- breast_cancer %>%
+  dplyr::select(-id)
+data_split <- initial_split(breast_cancer, prop = 0.8)
+bc_train <- training(data_split)
+bc_valid <- testing(data_split)
+
+
+train.X <- bc_train %>%
+  dplyr::select(-diagnosis)
+train.X.scaled <- scale(train.X)
+valid.X <- bc_valid %>%
+  dplyr::select(-diagnosis)
+valid.X.scaled <- scale(valid.X)
+train.Y <- bc_train$diagnosis
+train.Y <- factor(train.Y, levels = c("B", "M"))
+bc_valid$diagnosis <- factor(bc_valid$diagnosis, levels = c("B", "M"))
+
+```
+
+Processed data cleaning included removing the `id` column and splitting the dataset into an 80% training set and a 20% validation set. All models were trained using the training set, while the cutoff selection and confusion matrix-based accuracy evaluations were performed using the validation set. The ROC curve along with trial and error, tested several cutoff values to find the optimal choice that minimized false negatives without a very high false positive rate.
+
+## Variables
+
+Response Variable (binary category):
+
+-   diagnosis- string "M" or "B" for malignant (cancerous) or benign (non-cancerous).
+
+Predictor variables (float):
+
+-   radius_mean, texture_mean, perimeter_mean, area_mean, smoothness_mean, compactness_mean, concavity_mean, concave_points_mean, symmetry_mean, fractal_dimension_mean
+
+-   radius_se, texture_se, perimeter_se, area_se, smoothness_se, compactness_se, concavity_se, concave_points_se, symmetry_se, fractal_dimension_se
+
+-   radius_worst, texture_worst, perimeter_worst, area_worst, smoothness_worst, compactness_worst, concavity_worst, concave_points_worst, symmetry_worst, fractal_dimension_worst
+
+These variables describe the size, roughness, variability, and structural complexity of the cell nuclei. Scatter plot matrices of subsets of variables show strong visual separation between malignant and benign tumors.
+
+```{r}
+#| output: true
+pairs(bc_train[2:11], col = bc_train$diagnosis)
+pairs(bc_train[12:21], col = bc_train$diagnosis)
+pairs(bc_train[22:31], col = bc_train$diagnosis)
+```
+
+## Techniques Applied
+
+The following techniques are applied to the dataset to predict "M" malignant or "B" benign:
+
+Logistic Regression, Naïve Bayes Classifier, Linear discriminant analysis (LDA), Quadratic discriminant analysis (QDA), K-Nearest Neighbor (KNN), Decision tree, Principal Component Analysis (PCA), K-means clustering, Hierarchical clustering
+
+Measuring model evaluation with accuracy, false positive rate, false negative rate, F1 score and AUC produced from ROC curves. In medical contexts, we want to minimize the number of false negatives to avoid sending a patient home without needed treatment.
+
+Supervised learning techniques were included for classification of diagnosis on unseen data and unsupervised learning to identify patterns in the cluster and see if it matches the diagnosis.
+
+## Results
+
+### Logistic Regression
+
+```{r}
+glm.fits <- glm(diagnosis ~ ., data = bc_train, family = binomial)
+summary(glm.fits)
+glm.probs.val <- predict(glm.fits, type = "response", newdata = bc_valid)
+cutoff <- 0.001
+glm.pred.val <- ifelse(glm.probs.val > cutoff, "M", "B")
+```
+
+```{r}
+#| output: true
+roc_curve <- roc(bc_valid$diagnosis, glm.probs.val,
+                 levels = c("B", "M"), direction = "<")
+glm.auc <- round(auc(roc_curve), 4)
+
+plot(
+  roc_curve,
+  col = "blue",
+  lwd = 3,
+  main = "ROC Curve for Logistic Regression",
+  xlab = "Specificity (1 - False Positive Rate)",
+  ylab = "True Positive Rate (Sensitivity)",
+  legacy.axes = TRUE,
+  axes = FALSE
+)
+
+axis(1, at = seq(0, 1, 0.1))
+axis(2, at = seq(0, 1, 0.1))
+
+grid(col = "lightgray", lty = 3)
+
+text(0.6, 0.1,
+     labels = paste("AUC =", glm.auc ),
+     cex = 1.2)
+```
+
+```{r}
+my_table <- table(as.factor(glm.pred.val), as.factor(bc_valid$diagnosis))
+
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+glm.false_pos <- round(FP / (FP + TN), 4)
+glm.false_neg <- round(FN / (TP + FN), 4)
+glm.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+glm.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+hist(glm.probs.val, col = "steelblue", breaks = 20,
+     main = "Distribution of Predicted Probabilities of Log Reg (Validation)")
+```
+
+```{r}
+# Validation
+#| output: true
+my_table
+```
+
+The final Logistic Regression model performed well on this dataset with an overall accuracy of `r glm.accuracy*100`%, a false positive rate of `r glm.false_pos*100`%, a false negative rate of `r glm.false_neg*100`% and an F1 score of `r glm.F1*100`%.
+
+The ROC curve has an AUC of `r glm.auc`, showing excellent separation between malignant and benign tumors. The histogram shows the model confidently predicted everything as very close to 0 or 1, suggesting strong linear separability in the features. Changing the cutoff between the values 0.001 to 0.999 did not change the confusion matrix output.
+
+Although logistic regression is a simpler classifier, it performed well on this data set. Even though the false negative was not zero, which matters most in medical settings, the model still did well.
+
+### Naïve Bayes Classifier
+
+```{r}
+nb.fit <- naiveBayes(diagnosis ~ ., data = bc_train)
+
+nb.class <- predict(nb.fit, bc_valid)
+nb.probs <- predict(nb.fit, bc_valid, type = "raw")
+nb.prob.M <- nb.probs[, "M"]
+
+cutoff <- 0.01
+nb.pred <- ifelse(nb.prob.M > cutoff, "M", "B")
+```
+
+```{r}
+#| output: true
+roc_curve <- roc(bc_valid$diagnosis, nb.prob.M,
+                 levels = c("B", "M"), direction = "<")
+nb.auc <- round(auc(roc_curve), 4)
+
+plot(
+  roc_curve,
+  col = "blue",
+  lwd = 3,
+  main = "ROC Curve for Naïve Bayes",
+  xlab = "Specificity (1 - False Positive Rate)",
+  ylab = "True Positive Rate (Sensitivity)",
+  legacy.axes = TRUE,
+  axes = FALSE
+)
+
+axis(1, at = seq(0, 1, 0.1))
+axis(2, at = seq(0, 1, 0.1))
+
+
+grid(col = "lightgray", lty = 3)
+
+text(0.6, 0.1,
+     labels = paste("AUC =", nb.auc ),
+     cex = 1.2)
+```
+
+```{r}
+my_table <- table(nb.pred, bc_valid$diagnosis)
+
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+nb.false_pos <- round(FP / (FP + TN), 4)
+nb.false_neg <- round(FN / (TP + FN), 4)
+nb.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+nb.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+hist(nb.prob.M, col = "steelblue", breaks = 20,
+     main = "Distribution of Predicted Probabilities of NB for Malignant")
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The Naïve Bayes classifier performed extremely well on this dataset. By allowing a low cutoff of `r cutoff*100`%, I was able to prioritize medical safety in the model and achieved an overall accuracy of `r nb.accuracy*100`%, a false positive rate of `r nb.false_pos*100`%, a false negative rate of `r nb.false_neg*100`% and an F1 score of `r nb.F1*100`%.
+
+The ROC curve produced an AUC of `r nb.auc`, indicating near perfect distinction between malignant and benign tumors with a small adjustment to the cutoff. The final model had reached a perfect false negative rate while keeping many false positives reasonably low. In practice, the remedy for the false positive rate is to require multiple tests to confirm the diagnosis.
+
+Despite the strong assumptions that features are independent within each class, Naïve Bayes often produce good classification results. By allowing a slightly higher percentage of false positives, this model performed extremely well here with the goal of minimizing false negatives.
+
+### Linear Discriminant Analysis
+
+```{r}
+#| output: true
+lda.fit <- lda(diagnosis ~., data = bc_train)
+plot(lda.fit)
+```
+
+```{r}
+lda.pred <- predict(lda.fit, bc_valid)
+lda.class <- lda.pred$class
+lda.probs.M <- lda.pred$posterior[,"M"]
+
+cutoff <- 0.05
+lda.class2 <- ifelse(lda.probs.M > cutoff, "M", "B")
+lda.class2 <- factor(lda.class2, levels = c("B", "M"))
+```
+
+```{r}
+#| output: true
+roc_curve <- roc(bc_valid$diagnosis, lda.probs.M,
+                 levels = c("B", "M"), direction = "<")
+lda.auc <- round(auc(roc_curve), 4)
+
+plot(
+  roc_curve,
+  col = "blue", 
+  lwd = 3,
+  main = "ROC Curve for Linear Discriminant Analysis",
+  xlab = "Specificity (1 - False Positive Rate)",
+  ylab = "True Positive Rate (Sensitivity)",
+  legacy.axes = TRUE,
+  axes = FALSE
+)
+
+axis(1, at = seq(0, 1, 0.1))
+axis(2, at = seq(0, 1, 0.1))
+
+
+grid(col = "lightgray", lty = 3)
+
+text(0.6, 0.1,
+     labels = paste("AUC =", lda.auc),
+     cex = 1.2)
+
+```
+
+```{r}
+my_table <- table(lda.class2, bc_valid$diagnosis)
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+lda.false_pos <- round(FP / (FP + TN), 4)
+lda.false_neg <- round(FN / (TP + FN), 4)
+lda.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+lda.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The Linear Discriminant Analysis model also performed well on this dataset. The LDA projection plot illustrates good class separation between malignant and benign tumors. The model had an accuracy of `r lda.accuracy*100`%, a false positive rate of `r lda.false_pos*100`%, a false negative rate of `r lda.false_neg*100`% and an F1 score of `r lda.F1*100`%. This model did poorly on the false negatives, but with a cutoff of `r cutoff*100`% it achieved a better false negative rate while maintaining a relatively high F1 score. However, LDA had a similar false positive rate as Naïve Bayes without the benefit of zero false negatives, which makes it a less desirable model.
+
+The ROC curve produced an AUC of `r lda.auc`, showing this dataset also does well with LDA overall. However, the ROC curve indicates that there is a large trade-off in false positives in order to eliminate false negatives.
+
+Overall, the LDA model performed well, but its false negatives performance is still not as strong as we would prefer in a medical setting.
+
+### Quadratic discriminant Analysis
+
+```{r}
+qda.fit <- qda(diagnosis ~., data = bc_train)
+qda.fit
+```
+
+```{r}
+qda.pred <- predict(qda.fit, bc_valid)
+qda.class <- qda.pred$class
+qda.probs.M <- qda.pred$posterior[,"M"]
+
+cutoff <- 0.015
+qda.class2 <- ifelse(qda.probs.M > cutoff, "M", "B")
+qda.class2 <- factor(qda.class2, levels = c("B", "M"))
+```
+
+```{r}
+#| output: true
+roc_curve <- roc(bc_valid$diagnosis, qda.probs.M,
+                 levels = c("B", "M"), direction = "<")
+qda.auc <- round(auc(roc_curve), 4)
+
+plot(
+  roc_curve,
+  col = "blue", 
+  lwd = 3,
+  main = "ROC Curve for Quadratic Discriminant Analysis",
+  xlab = "Specificity (1 - False Positive Rate)",
+  ylab = "True Positive Rate (Sensitivity)",
+  legacy.axes = TRUE,
+  axes = FALSE
+)
+
+axis(1, at = seq(0, 1, 0.1))
+axis(2, at = seq(0, 1, 0.1))
+
+
+grid(col = "lightgray", lty = 3)
+
+text(0.6, 0.1,
+     labels = paste("AUC =", qda.auc),
+     cex = 1.2)
+```
+
+```{r}
+my_table <- table(qda.class2, bc_valid$diagnosis)
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+qda.false_pos <- round(FP / (FP + TN), 4)
+qda.false_neg <- round(FN / (TP + FN), 4)
+qda.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+qda.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The Quadratic Discriminant Analysis model performed slightly better than LDA but not as well as Naïve Bayes. The model had an accuracy of `r qda.accuracy*100`%, a false positive rate of `r qda.false_pos*100`%, a false negative rate of `r qda.false_neg*100`% and an F1 score of `r qda.F1*100`%. Similar to the other models, the QDA model had a low cutoff of `r cutoff*100`% to attempt to minimize false negatives.
+
+The ROC curve produced an AUC of `r qda.auc`, showing that this dataset also works well with QDA overall, and better than LDA. However, the curve indicates that the model needs more than a 10% false positive rate to eliminate false negatives, confirmed by testing various cutoffs down to 0.001.
+
+Overall, the QDA model performed well, but it still allowed for at least one false negative while also having a moderate false positive rate like the other models.
+
+### K-Nearest Neighbor
+
+```{r}
+k <- 9
+knn.pred <- knn(train.X.scaled, valid.X.scaled, train.Y, k = k, prob = TRUE)
+```
+
+```{r}
+#| output: true
+
+knn.prob.win <- attr(knn.pred, "prob")
+
+# Convert to probability of M
+knn.prob.M <- ifelse(knn.pred == "M",
+                     knn.prob.win,
+                     1 - knn.prob.win)
+
+roc_curve <- roc(bc_valid$diagnosis, knn.prob.M,
+                 levels = c("B", "M"), direction = "<")
+knn.auc <- round(auc(roc_curve), 3)
+
+plot(
+  roc_curve,
+  col = "blue", 
+  lwd = 3,
+  main = "ROC Curve for K-Nearest Neighbor",
+  xlab = "Specificity (1 - False Positive Rate)",
+  ylab = "True Positive Rate (Sensitivity)",
+  legacy.axes = TRUE,
+  axes = FALSE
+)
+
+axis(1, at = seq(0, 1, 0.1))
+axis(2, at = seq(0, 1, 0.1))
+
+
+grid(col = "lightgray", lty = 3)
+
+text(0.6, 0.1,
+     labels = paste("AUC =", knn.auc),
+     cex = 1.2)
+```
+
+```{r}
+my_table <- table(knn.pred, bc_valid$diagnosis)
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+knn.false_pos <- round(FP / (FP + TN), 4)
+knn.false_neg <- round(FN / (TP + FN), 4)
+knn.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+knn.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The K-Nearest Neighbor model performed extremely well, better than most other models. It had an accuracy of `r knn.accuracy*100`%, a false positive rate of `r knn.false_pos*100`%, a false negative rate of `r knn.false_neg*100`% and an F1 score of `r knn.F1*100`%. This model required the data to be scaled to perform well. Various k values were tried and ended with `r k`.
+
+The ROC curve produced an AUC of `r knn.auc`, showing this model can perform extremely well.
+
+Overall, the KNN model did perform as well, allowing for very few false negatives as well as an extremely low false positive rate. However, since it still allows for at least one false negative, it is not an ideal classifier.
+
+### Decision Tree
+
+```{r}
+tree.model <- tree(diagnosis~., bc_train)
+cv.bc <- cv.tree(tree.model)
+plot(cv.bc$size, cv.bc$dev, type = "b")
+```
+
+```{r}
+#| output: true
+prune.bc <- prune.tree(tree.model, best = 3)
+plot(prune.bc)
+text(prune.bc, pretty = 0)
+tree.pred <- predict(prune.bc, bc_valid, type = "class")
+```
+
+```{r}
+my_table <- table(tree.pred, bc_valid$diagnosis)
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+tree.false_pos <- round(FP / (FP + TN), 4)
+tree.false_neg <- round(FN / (TP + FN), 4)
+tree.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+tree.F1 <- round(2*TP / (2*TP + FP + FN), 4)
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The pruned Decision Tree model is comparable to the other models but has the benefit of interpretability. The tree indicates `radius_worst` as the most important measurement, followed by `concave.points_worst`. It had an accuracy of `r tree.accuracy*100`%, a false positive rate of `r tree.false_pos*100`%, a false negative rate of `r tree.false_neg*100`% and an F1 score of `r tree.F1*100`%. Although it had a higher false positive rate, if combined with bagging, boosting, or a Random Forest approach, it could produce a much stronger overall model.
+
+### Principal Component Analysis
+
+```{r}
+#| output: true
+pr.out <- prcomp(train.X, scale = TRUE)
+group_colors <- c("B" = "blue", "M" = "red")
+color_vector <- group_colors[bc_train$diagnosis]
+plot(
+  pr.out$x[,1], pr.out$x[,2],
+  col = color_vector,
+  pch = 19,
+  xlab = "PC1",
+  ylab = "PC2",
+  main = "PCA of Breast Cancer Data"
+)
+
+legend(
+  "bottomright",
+  legend = c("Benign", "Malignant"),
+  col = c("blue", "red"),
+  pch = 19,
+  bty = "n"
+)
+```
+
+```{r}
+#| output: true
+pr.var <- pr.out$sdev^2
+pve <- pr.var / sum(pr.var)
+par(mfrow = c(1, 2))
+plot(pve, xlab = "Principal Component",
+    ylab = "Proportion of Variance Explained", ylim = c(0, 1),
+    type = "b")
+plot(cumsum(pve), xlab = "Principal Component",
+    ylab = "Cumulative Proportion of Variance Explained",
+    ylim = c(0, 1), type = "b")
+
+two_pc_cumsum <- round(cumsum(pve)[2], 4)
+three_pc_cumsum <- round(cumsum(pve)[3], 4)
+```
+
+The Principal Component Analysis shows clear separation between the two groups when plotted using their PC scores, with benign and malignant tumors forming visually distinct clusters.
+
+The scree plot has an elbow about two or three Principal Components which account for `r two_pc_cumsum*100`% and `r three_pc_cumsum*100`% cumulative proportion of variance explained respectively.
+
+PCA was used primarily to visualize the underlying structure of the data and to support the clustering models that follow.
+
+### K-Means Clustering
+
+```{r}
+#| output: true
+
+km.out <- kmeans(train.X.scaled, 2, nstart = 20)
+pc1 <- pr.out$x[,1]
+pc2 <- pr.out$x[,2]
+
+cluster_colors <- c("purple", "orange")
+shape_vector <- ifelse(bc_train$diagnosis == "M", 24, 21)
+
+plot(
+  pc1, pc2,
+  col = cluster_colors[km.out$cluster],
+  pch = shape_vector,
+  main = "K-Means Clustering Results (Projected  onto PCA)",
+  xlab = "PC1",
+  ylab = "PC2",
+  cex = 1.5
+)
+
+legend(
+  "bottomright",
+  legend = c("Cluster 1", "Cluster 2"),
+  col = cluster_colors, 
+  pch = 19,
+  bty = "n",
+  title = "K-Means Cluster"
+)
+
+legend(
+  "topright",
+  legend = c("Malignant", "Benign"),
+  pch = c(24,21),
+  col = "black",
+  bty = "n",
+  title = "Diagnosis"
+)
+```
+
+```{r}
+my_table <- table(km.out$cluster, bc_train$diagnosis)
+FN <- my_table[2, 2]
+FP <- my_table[1, 1]
+TN <- my_table[2, 1] 
+TP <- my_table[1, 2]
+km.false_pos <- round(FP / (FP + TN), 4)
+km.false_neg <- round(FN / (TP + FN), 4)
+km.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The K-Means clusters match fairly well with the diagnosis, with an overall accuracy of `r km.accuracy*100`%, `r km.false_neg*100`% of malignant tumors placed into the opposite cluster and `r km.false_pos*100`% of benign tumors grouped in the same cluster as the malignant cases. This model performed noticeably better with scaled predictors.
+
+Overall, compared to the other supervised models, K-Means does not make a good classifier for this dataset but illustrates there are patterns in the data, and we can use distance to understand how closely related observations are to each other.
+
+### Hierarchical Clustering
+
+```{r}
+#| output: true
+hc.complete <- hclust(dist(train.X), method = "complete")
+plot(hc.complete, main = "Complete Linkage",
+     xlab = "", sub = "", cex = 0.9)
+hc.clusters <- cutree(hc.complete, 2)
+rect.hclust(hc.complete, 2)
+
+```
+
+```{r}
+#| output: true
+
+
+plot(
+  pc1, pc2,
+  col = cluster_colors[hc.clusters],
+  pch = shape_vector,
+  main = "Hierarchical Clustering Results (Projected  onto PCA)",
+  xlab = "PC1",
+  ylab = "PC2",
+  cex = 1.5
+)
+
+legend(
+  "bottomright",
+  legend = c("Cluster 1", "Cluster 2"),
+  col = cluster_colors, 
+  pch = 19,
+  bty = "n",
+  title = "Hierarchical Cluster"
+)
+
+legend(
+  "topright",
+  legend = c("Malignant", "Benign"),
+  pch = c(24,21),
+  col = "black",
+  bty = "n",
+  title = "Diagnosis"
+)
+```
+
+```{r}
+my_table <- table(hc.clusters, bc_train$diagnosis)
+TP <- my_table[2, 2]
+TN <- my_table[1, 1]
+FP <- my_table[2, 1] 
+FN <- my_table[1, 2]
+hc.false_pos <- round(FP / (FP + TN), 4)
+hc.false_neg <- round(FN / (TP + FN), 4)
+hc.accuracy <- round((TP + TN) / (TP + TN + FP + FN), 4)
+
+```
+
+```{r}
+#| output: true
+my_table
+```
+
+The Hierarchical Clusters did not match well with the diagnosis, with an overall accuracy of `r hc.accuracy*100`%, with `r hc.false_neg*100`% of malignant tumors placed into the opposite cluster with benign cases and `r hc.false_pos*100`% of benign tumors grouped in the malignant cluster. The complete linkage method produced the clearest separation of two distinct clusters, but even the alignment with the true diagnosis was poor. Scaling the data did not improve performance and in fact made the classification noticeably worse with only a small percentage placed into the second cluster.
+
+\newpage
+
+## Conclusion and Discussion
+
+| Model | Overall Accuracy | False Negative Rate | False Positive Rate | F1 Score |
+|:--------------|--------------:|--------------:|--------------:|--------------:|
+| Logistic Regression | `r glm.accuracy` | `r glm.false_neg` | `r glm.false_pos` | `r glm.F1` |
+| Bayes Classifier | `r nb.accuracy` | `r nb.false_neg` | `r nb.false_pos` | `r nb.F1` |
+| Linear Discriminant Analysis | `r lda.accuracy` | `r lda.false_neg` | `r lda.false_pos` | `r lda.F1` |
+| Quadratic Discriminant Analysis | `r qda.accuracy` | `r qda.false_neg` | `r qda.false_pos` | `r qda.F1` |
+| K-Nearest Neighbor | `r knn.accuracy` | `r knn.false_neg` | `r knn.false_pos` | `r knn.F1` |
+| Decision Tree | `r tree.accuracy` | `r tree.false_neg` | `r tree.false_pos` | `r tree.F1` |
+
+With breast cancer diagnosis, it is important to avoid sending a patient in need home without medical attention. Multiple follow-up tests can easily address higher false positive rates without harming patients, making false positives a manageable false alarm compared to the risk of misdiagnosed cancer.
+
+Probability cutoffs for logistic regression and other probabilistic models were selected using the validation set, and final performance metrics were reported with the same validation set.
+
+The decision tree model is useful for identifying the most important predictor variables and interpretability. KNN improved substantially when predictors were scaled, while hierarchical clustering performed noticeably worse on scaled data. These clustering results show that while tumors do form two broad groups in the dataset, unsupervised clustering alone is not reliable enough to replace supervised models for diagnosis.
+
+All the models performed similarly in overall accuracy, with Naïve Bayes classifier performing the best, with no false negatives (FNR = 0 on this smaller validation set) with a high F1 Score. This offers a strong balance between false positives and overall prediction ability compared to the other models. Another model that performed extremely well was K-nearest neighbor with the highest F1 Score, however because it still allowed for some false negatives making Naïve Bayes the preferred model in the medical setting of diagnosing breast cancer.
+
+## Ethics
+
+This dataset is small and comes from a single region, so the results may not be generalized. These models should never replace a doctor's judgment or clinical evaluation. Because false negatives are dangerous in medical diagnosis, high sensitivity is the primary ethical concern, and any model must be used cautiously to avoid missing patients who need treatment.
